@@ -16,6 +16,7 @@ import { useInvocationStore } from "@/stores/invocationStore";
 import Heading from "../Common/Heading.vue";
 import JobStep from "./JobStep.vue";
 import ParameterStep from "./ParameterStep.vue";
+import PauseReview from "./PauseReview.vue";
 import SubworkflowAlert from "./SubworkflowAlert.vue";
 import WorkflowInvocationStepHeader from "./WorkflowInvocationStepHeader.vue";
 import WorkflowStepTitle from "./WorkflowStepTitle.vue";
@@ -70,7 +71,9 @@ const workflowStepType = computed(() => props.workflowStep.type);
 
 const invocationInput = computed(() => props.invocation.inputs[props.workflowStep.id]);
 
-const invocationStep = computed(() => props.invocation.steps[props.workflowStep.id]);
+const invocationStep = computed(() =>
+    props.invocation.steps.find((step) => step.order_index === props.workflowStep.id),
+);
 
 const invocationStepId = computed(() => invocationStep.value?.id);
 
@@ -112,6 +115,12 @@ const paramInput = computed(() => {
 const stepIsTerminal = computed<boolean | null>(() => {
     if (!stepDetails.value || !stepDetails.value.state) {
         return null;
+    }
+    if (workflowStepType.value === "pause") {
+        return (
+            !["new", "ready"].includes(props.invocation.state) ||
+            (stepDetails.value.action !== null && stepDetails.value.state === "scheduled")
+        );
     }
     const isTerminal =
         ["scheduled", "cancelled", "failed", "completed"].includes(stepDetails.value.state) &&
@@ -215,7 +224,8 @@ onUnmounted(() => {
                     :graph-step="graphStep"
                     :invocation-step="invocationStep"
                     can-expand
-                    :expanded="computedExpanded" />
+                    :expanded="computedExpanded"
+                    :awaiting-review="Boolean(stepDetails?.review_input) && invocation.state === 'ready'" />
             </div>
 
             <div v-if="computedExpanded" class="portlet-content">
@@ -269,6 +279,18 @@ onUnmounted(() => {
 
                                     <SubworkflowAlert v-else :invocation-id="stepDetails.subworkflow_invocation_id" />
                                 </div>
+
+                                <PauseReview
+                                    v-if="
+                                        workflowStepType === 'pause' &&
+                                        stepDetails.review_input &&
+                                        invocation.state === 'ready'
+                                    "
+                                    :key="stepDetails.id"
+                                    :invocation-id="invocation.id"
+                                    :step-id="stepDetails.id"
+                                    :input="stepDetails.review_input"
+                                    @reviewed="invocationStore.fetchInvocationStepById({ id: stepDetails.id })" />
 
                                 <GTabs justified>
                                     <GTab v-if="workflowStepType === 'tool'" class="portlet-body" style="width: 100%">

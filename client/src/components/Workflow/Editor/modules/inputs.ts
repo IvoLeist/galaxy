@@ -1,5 +1,5 @@
 import { faFile, faFolder } from "@fortawesome/free-regular-svg-icons";
-import { faCodeBranch, faPencilAlt } from "@fortawesome/free-solid-svg-icons";
+import { faCodeBranch, faPause, faPencilAlt } from "@fortawesome/free-solid-svg-icons";
 import type { IconDefinition } from "font-awesome-6";
 
 export interface WorkflowInput {
@@ -95,6 +95,12 @@ export function getWorkflowInputs(): WorkflowInput[] {
             stateOverwrites: {
                 parameter_type: "directory_uri",
             },
+        },
+        {
+            moduleId: "pause",
+            title: "Pause for dataset review",
+            description: "Pause the workflow to review a dataset and save text edits in Ace Editor",
+            icon: faPause,
         },
         {
             moduleId: "pick_value",

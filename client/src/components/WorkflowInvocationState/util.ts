@@ -104,6 +104,8 @@ export function getStepTitle(
         case "subworkflow": {
             return `Step ${oneBasedStepIndex}: ${subworkflowName}`;
         }
+        case "pause":
+            return `Step ${oneBasedStepIndex}: Pause for dataset review`;
         case "parameter_input":
             return `Step ${oneBasedStepIndex}: Parameter input`;
         case "data_input":

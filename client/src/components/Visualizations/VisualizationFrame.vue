@@ -18,7 +18,7 @@ const props = defineProps<Props>();
 
 const emit = defineEmits<{
     (e: "change", payload: Record<string, any>): void;
-    (e: "load"): void;
+    (e: "load", document: Document): void;
 }>();
 
 const emitChange = debounce((newValue: Record<string, any>) => {
@@ -73,7 +73,7 @@ async function render() {
                         }
                     });
 
-                    emit("load");
+                    emit("load", iframeDocument);
                     errorMessage.value = "";
                 } else {
                     errorMessage.value = "Failed to access iframe document.";

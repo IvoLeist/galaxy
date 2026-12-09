@@ -25,6 +25,7 @@ from requests import (
     Response,
 )
 
+from galaxy.datatypes.sniff import get_test_fname
 from galaxy.exceptions import error_codes
 from galaxy.tool_util_models import UserToolSource
 from galaxy.util import UNKNOWN
@@ -6770,6 +6771,43 @@ input1:
             self.dataset_populator.wait_for_history(history_id, assert_ok=True)
 
     @skip_without_tool("cat")
+    def test_workflow_pause_save_edits(self):
+        with self.dataset_populator.test_history() as history_id:
+            with open(get_test_fname("1_1119_2_22_001.textgrid")) as source:
+                original = source.read()
+            workflow_id, invocation_id = self._invoke_paused_workflow(
+                history_id, content=original, file_type="textgrid"
+            )
+            assert self._wait_for_invocation_non_new(workflow_id, invocation_id)
+            self.dataset_populator.wait_for_history(history_id, assert_ok=True)
+            invocation = self._invocation_details(workflow_id, invocation_id)
+            assert invocation["state"] == "ready"
+            pause_id = next(step["id"] for step in invocation["steps"] if step["order_index"] == 2)
+            url = f"invocations/{invocation_id}/steps/{pause_id}"
+            pause = self._get(url).json()
+            assert pause["action"] is None
+            original_id = pause["review_input"]["id"]
+            corrected = original.replace('text = "alan"', 'text = "Alan"')
+            assert corrected != original
+            response = self._put(url, data={"action": True, "reviewed_content": corrected}, json=True)
+            self._assert_status_code_is(response, 200)
+            reviewed_id = response.json()["outputs"]["output"]["id"]
+            assert reviewed_id != original_id
+            completed = self.workflow_populator.wait_for_invocation_and_completion(invocation_id)
+            downstream = next(step for step in completed["steps"] if step["order_index"] == 3)
+            job_response = self.dataset_populator.get_job_details(downstream["job_id"], full=True)
+            self._assert_status_code_is(job_response, 200)
+            job = job_response.json()
+            assert job["inputs"]["input1"]["id"] == reviewed_id
+            downstream_id = job["outputs"]["out_file1"]["id"]
+            assert self.dataset_populator.get_history_dataset_content(history_id, dataset_id=downstream_id) == corrected
+            assert (
+                self.dataset_populator.get_history_dataset_details(history_id, dataset_id=reviewed_id)["file_ext"]
+                == "textgrid"
+            )
+            assert self.dataset_populator.get_history_dataset_content(history_id, dataset_id=original_id) == original
+
+    @skip_without_tool("cat")
     def test_workflow_pause_cancel(self):
         with self.dataset_populator.test_history() as history_id:
             # Invoke a workflow with a pause step.
@@ -12103,10 +12141,10 @@ outer_input:
         with self.dataset_populator.test_history() as history_id:
             self._run_user_defined_tool_workflow(workflow_id, history_id)
 
-    def _invoke_paused_workflow(self, history_id):
+    def _invoke_paused_workflow(self, history_id, content="1 2 3", file_type="txt"):
         workflow = self.workflow_populator.load_workflow_from_resource("test_workflow_pause")
         workflow_id = self.workflow_populator.create_workflow(workflow)
-        hda1 = self.dataset_populator.new_dataset(history_id, content="1 2 3")
+        hda1 = self.dataset_populator.new_dataset(history_id, content=content, file_type=file_type)
         index_map = {
             "0": self._ds_entry(hda1),
         }

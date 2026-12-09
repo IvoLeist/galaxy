@@ -19,6 +19,7 @@ interface Props {
     graphStep?: GraphStep;
     invocationStep?: InvocationStep;
     canExpand?: boolean;
+    awaitingReview?: boolean;
     expanded?: boolean;
 }
 
@@ -54,7 +55,8 @@ const isPolling = computed(() =>
                 <FontAwesomeIcon :icon="faSpinner" spin />
             </BBadge>
 
-            <span v-if="isWorkflowInput(props.workflowStep.type)">
+            <BBadge v-if="props.awaitingReview" variant="warning">Awaiting review</BBadge>
+            <span v-else-if="isWorkflowInput(props.workflowStep.type)">
                 <i>workflow input</i>
                 <FontAwesomeIcon class="ml-1" :icon="faSignInAlt" />
             </span>

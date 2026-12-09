@@ -1692,7 +1692,7 @@ class FastAPIInvocations:
 
     @router.put(
         "/api/invocations/{invocation_id}/steps/{step_id}",
-        summary="Update state of running workflow step invocation - still very nebulous but this would be for stuff like confirming paused steps can proceed etc.",
+        summary="Approve or reject a workflow pause step.",
     )
     def update_invocation_step(
         self,
@@ -1701,7 +1701,7 @@ class FastAPIInvocations:
         trans: ProvidesUserContext = DependsOnTrans,
         payload: InvocationUpdatePayload = Body(...),
     ) -> InvocationStep:
-        return self.invocations_service.update_invocation_step(trans=trans, step_id=step_id, action=payload.action)
+        return self.invocations_service.update_invocation_step(trans, invocation_id, step_id, payload)
 
     @router.put(
         "/api/workflows/{workflow_id}/invocations/{invocation_id}/steps/{step_id}",

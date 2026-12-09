@@ -35,6 +35,7 @@ from sqlalchemy import (
     or_,
     select,
     true,
+    update,
 )
 from sqlalchemy.orm import (
     joinedload,
@@ -541,6 +542,8 @@ class WorkflowsManager(sharable.SharableModelManager[model.StoredWorkflow], dele
             workflow_invocation_step = trans.sa_session.get(WorkflowInvocationStep, decoded_workflow_invocation_step_id)
         except Exception:
             raise exceptions.ObjectNotFound()
+        if workflow_invocation_step is None:
+            raise exceptions.ObjectNotFound()
         self.check_security(
             trans,
             workflow_invocation_step.workflow_invocation,
@@ -549,13 +552,14 @@ class WorkflowsManager(sharable.SharableModelManager[model.StoredWorkflow], dele
         )
         return workflow_invocation_step
 
-    def update_invocation_step(self, trans, decoded_workflow_invocation_step_id, action):
+    def update_invocation_step(
+        self, trans, workflow_invocation_step: WorkflowInvocationStep, action, reviewed_dataset=None
+    ):
         if action is None:
             raise exceptions.RequestParameterMissingException(
                 "Updating workflow invocation step requires an action parameter. "
             )
 
-        workflow_invocation_step = self.get_invocation_step(trans, decoded_workflow_invocation_step_id)
         workflow_invocation = workflow_invocation_step.workflow_invocation
         if not workflow_invocation.active:
             raise exceptions.RequestParameterInvalidException(
@@ -565,8 +569,20 @@ class WorkflowsManager(sharable.SharableModelManager[model.StoredWorkflow], dele
         step = workflow_invocation_step.workflow_step
         module = module_factory.from_workflow_step(trans, step)
         performed_action = module.do_invocation_step_action(step, action)
-        workflow_invocation_step.action = performed_action
-        trans.sa_session.add(workflow_invocation_step)
+        # Claim the decision before recording outputs so concurrent reviews cannot
+        # change a dataset that the scheduler may already have consumed.
+        claimed = trans.sa_session.execute(
+            update(WorkflowInvocationStep)
+            .where(WorkflowInvocationStep.id == workflow_invocation_step.id, WorkflowInvocationStep.action.is_(None))
+            .values(action=performed_action)
+            .returning(WorkflowInvocationStep.id)
+        ).scalar_one_or_none()
+        if claimed is None:
+            raise exceptions.Conflict("This workflow step has already been reviewed.")
+        if reviewed_dataset is not None:
+            workflow_invocation_step.add_output("output", reviewed_dataset)
+            # Previously persisted pauses may already be marked scheduled.
+            workflow_invocation_step.state = WorkflowInvocationStep.states.READY
         trans.sa_session.commit()
         return workflow_invocation_step
 

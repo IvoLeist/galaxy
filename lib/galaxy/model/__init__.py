@@ -10958,6 +10958,26 @@ class WorkflowInvocationStep(Base, Dictifiable, Serializable):
     def is_new(self):
         return self.state == self.states.NEW
 
+    def get_review_input(self) -> Optional[Union["HistoryDatasetAssociation", "HistoryDatasetCollectionAssociation"]]:
+        """Resolve the connected, named output of this pause in this invocation."""
+        connections = self.workflow_step.input_connections_by_name.get("input")
+        if not connections:
+            return None
+        connection = connections[0]
+        source = self.workflow_invocation.step_invocation_for_step_id(connection.output_step_id)
+        if source:
+            for output in source.output_datasets:
+                if output.output_name == connection.output_name and output.dataset and output.dataset.is_ok:
+                    return output.dataset
+            for collection in source.output_dataset_collections:
+                if (
+                    collection.output_name == connection.output_name
+                    and collection.dataset_collection
+                    and collection.dataset_collection.collection.populated
+                ):
+                    return collection.dataset_collection
+        return None
+
     def add_output(self, output_name, output_object):
         if output_object.history_content_type == "dataset":
             output_assoc = WorkflowInvocationStepOutputDatasetAssociation()

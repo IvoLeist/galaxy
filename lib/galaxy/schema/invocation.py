@@ -66,7 +66,7 @@ REPORT_RENDER_FORMAT_MARKDOWN = Literal["markdown"]
 
 InvocationStepActionField = Field(
     title="Action",
-    description="Whether to take action on the invocation step.",
+    description="Approve or reject a paused workflow step.",
 )
 
 InvocationIdField: EncodedDatabaseIdField = Field(
@@ -421,6 +421,9 @@ class InvocationStep(Model, WithModelClass):
         description="Describes where in the scheduling process the workflow invocation step is.",
     )
     action: Optional[bool] = InvocationStepActionField
+    review_input: Optional[Union[InvocationStepOutput, InvocationStepCollectionOutput]] = Field(
+        default=None, description="Input available to the reviewer of a pending pause step."
+    )
     order_index: int = Field(
         ...,
         title="Order index",
@@ -553,6 +556,9 @@ class ReportInvocationErrorPayload(Model):
 
 class InvocationUpdatePayload(Model):
     action: bool = InvocationStepActionField
+    reviewed_content: Optional[str] = Field(
+        default=None, description="Edited text to save as a new history dataset before resuming the workflow."
+    )
 
 
 class InvocationIOBase(Model):

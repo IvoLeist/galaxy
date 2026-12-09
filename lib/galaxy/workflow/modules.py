@@ -2038,9 +2038,7 @@ class InputParameterModule(WorkflowModule):
 
 
 class PauseModule(WorkflowModule):
-    """Initially this module will unconditionally pause a workflow - will aim
-    to allow conditional pausing later on.
-    """
+    """Wait for a reviewer to edit, approve, or reject a connected dataset."""
 
     type = "pause"
     name = "Pause for dataset review"
@@ -2050,10 +2048,10 @@ class PauseModule(WorkflowModule):
             name="input",
             label="Dataset for Review",
             multiple=False,
-            extensions="input",
+            extensions=["input"],
             input_type="dataset",
         )
-        return [input] if not data_only else []
+        return [input]
 
     def get_all_outputs(self, data_only=False):
         return [dict(name="output", label="Reviewed Dataset", extensions=["input"])]
@@ -2066,35 +2064,42 @@ class PauseModule(WorkflowModule):
     def execute(
         self, trans, progress: "WorkflowProgress", invocation_step, use_cached_job: bool = False
     ) -> Optional[bool]:
-        step = invocation_step.workflow_step
-        progress.mark_step_outputs_delayed(step, why="executing pause step")
-        return None
+        if invocation_step.action is None:
+            return False
+        if invocation_step.output_datasets:
+            # The edit was submitted as an upload. Only release downstream steps
+            # after that upload finishes, even if the reviewer has closed Galaxy.
+            association = invocation_step.output_datasets[0]
+            dataset = association.dataset
+            if dataset.is_pending and not (dataset.deleted or dataset.purged):
+                return False
+            if not dataset.is_ok or dataset.deleted or dataset.purged:
+                trans.sa_session.delete(association)
+                invocation_step.action = None
+                return False
+            for output in invocation_step.workflow_step.workflow_outputs:
+                if output.output_name == "output":
+                    invocation_step.workflow_invocation.add_output(output, invocation_step.workflow_step, dataset)
+        self.recover_mapping(invocation_step, progress)
+        return True
 
     def recover_mapping(self, invocation_step, progress):
-        if invocation_step:
-            step = invocation_step.workflow_step
-            action = invocation_step.action
-            if action:
-                connection = step.input_connections_by_name["input"][0]
-                replacement = progress.replacement_for_connection(connection)
-                progress.set_step_outputs(invocation_step, {"output": replacement})
-                return
-            elif action is False:
-                raise CancelWorkflowEvaluation(
-                    why=InvocationCancellationReviewFailed(
-                        reason=CancelReason.cancelled_on_review, workflow_step_id=step.id
-                    )
-                )
-        delayed_why = "workflow paused at this step waiting for review"
-        raise DelayedWorkflowEvaluation(why=delayed_why)
+        # Older schedulers persisted a pending pause as "scheduled", without outputs.
+        step = invocation_step.workflow_step
+        if invocation_step.action is None:
+            raise DelayedWorkflowEvaluation(why="workflow paused at this step waiting for review")
+        if invocation_step.action is False:
+            raise CancelWorkflowEvaluation(
+                why=InvocationCancellationReviewFailed(reason=CancelReason.cancelled_on_review, workflow_step_id=step.id)
+            )
+        if invocation_step.output_datasets or invocation_step.output_dataset_collections:
+            super().recover_mapping(invocation_step, progress)
+        else:
+            connection = step.input_connections_by_name["input"][0]
+            original = progress.replacement_for_connection(connection)
+            progress.set_step_outputs(invocation_step, {"output": original})
 
     def do_invocation_step_action(self, step, action):
-        """Update or set the workflow invocation state action - generic
-        extension point meant to allows users to interact with interactive
-        workflow modules. The action object returned from this method will
-        be attached to the WorkflowInvocationStep and be available the next
-        time the workflow scheduler visits the workflow.
-        """
         return bool(action)
 
 

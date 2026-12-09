@@ -9,10 +9,13 @@ from galaxy.celery.tasks import (
     prepare_invocation_download,
     write_invocation_to,
 )
+from galaxy.datatypes.data import Text
 from galaxy.exceptions import (
     AdminRequiredException,
+    Conflict,
     InconsistentDatabase,
     ObjectNotFound,
+    RequestParameterInvalidException,
 )
 from galaxy.managers.context import (
     ProvidesHistoryContext,
@@ -34,12 +37,14 @@ from galaxy.model import (
     WorkflowInvocationStep,
     WorkflowRequestInputParameter,
 )
+from galaxy.schema.fetch_data import FetchDataPayload
 from galaxy.schema.fields import DecodedDatabaseIdField
 from galaxy.schema.invocation import (
     CreateInvocationFromStore,
     InvocationSerializationParams,
     InvocationSerializationView,
     InvocationStep,
+    InvocationUpdatePayload,
     ReportInvocationErrorPayload,
     WorkflowInvocationRequestModel,
     WorkflowInvocationResponse,
@@ -65,6 +70,7 @@ from galaxy.webapps.galaxy.services.base import (
     model_store_storage_target,
     ServiceBase,
 )
+from galaxy.webapps.galaxy.services.tools import ToolsService
 
 log = logging.getLogger(__name__)
 
@@ -83,12 +89,14 @@ class InvocationsService(ServiceBase, ConsumesModelStores):
         security: IdEncodingHelper,
         histories_manager: HistoryManager,
         workflows_manager: WorkflowsManager,
+        tools_service: ToolsService,
         short_term_storage_allocator: ShortTermStorageAllocator,
         export_tracker: StoreExportTracker,
     ):
         super().__init__(security=security)
         self._histories_manager = histories_manager
         self._workflows_manager = workflows_manager
+        self._tools_service = tools_service
         self.short_term_storage_allocator = short_term_storage_allocator
         self._export_tracker = export_tracker
 
@@ -160,7 +168,7 @@ class InvocationsService(ServiceBase, ConsumesModelStores):
         wfi_step = self._workflows_manager.get_invocation_step(
             trans, step_id, check_ownership=False, check_accessible=True
         )
-        return self.serialize_workflow_invocation_step(wfi_step)
+        return self.serialize_workflow_invocation_step(trans, wfi_step)
 
     def show_invocation_metrics(self, trans: ProvidesHistoryContext, invocation_id: int):
         extended_job_metrics = get_job_metrics_for_invocation(trans.sa_session, invocation_id)
@@ -185,9 +193,53 @@ class InvocationsService(ServiceBase, ConsumesModelStores):
             metrics_dict["step_label"] = step_label
         return metrics_dict_list
 
-    def update_invocation_step(self, trans, step_id, action) -> InvocationStep:
-        wfi_step = self._workflows_manager.update_invocation_step(trans, step_id, action)
-        return self.serialize_workflow_invocation_step(wfi_step)
+    def update_invocation_step(self, trans, invocation_id, step_id, payload: InvocationUpdatePayload) -> InvocationStep:
+        step = self._workflows_manager.get_invocation_step(trans, step_id)
+        if step.workflow_invocation_id != invocation_id:
+            raise ObjectNotFound("Step does not belong to this invocation.")
+        reviewed_dataset = None
+        if payload.reviewed_content is not None:
+            if step.action is not None or not step.workflow_invocation.active:
+                raise Conflict("This workflow step is no longer waiting for review.")
+            if not payload.action or step.workflow_step.type != "pause":
+                raise RequestParameterInvalidException("Edited content requires approval of a pause step.")
+            original = step.get_review_input()
+            if not isinstance(original, HistoryDatasetAssociation) or not isinstance(original.datatype, Text):
+                raise RequestParameterInvalidException("A ready text dataset is required for editing.")
+            trans.app.hda_manager.error_unless_accessible(original, trans.user)
+            # Use the normal upload pipeline for permissions, quota, metadata and
+            # object store selection. Bind its exact output to this review.
+            upload = FetchDataPayload.model_validate(
+                {
+                    "history_id": trans.security.encode_id(step.workflow_invocation.history_id),
+                    "targets": [
+                        {
+                            "destination": {"type": "hdas"},
+                            "elements": [
+                                {
+                                    "src": "pasted",
+                                    "paste_content": payload.reviewed_content,
+                                    "name": f"{original.name} (reviewed)",
+                                    "ext": original.extension,
+                                    "dbkey": original.dbkey,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+            result = self._tools_service.create_fetch(trans, upload)
+            reviewed_dataset = trans.app.hda_manager.get_accessible(
+                trans.security.decode_id(result["outputs"][0]["id"]), trans.user
+            )
+        try:
+            wfi_step = self._workflows_manager.update_invocation_step(trans, step, payload.action, reviewed_dataset)
+        except (Conflict, RequestParameterInvalidException):
+            # Another review or cancellation can arrive while the upload is being created.
+            if reviewed_dataset is not None:
+                trans.app.hda_manager.delete(reviewed_dataset, stop_job=True)
+            raise
+        return self.serialize_workflow_invocation_step(trans, wfi_step)
 
     def show_invocation_step_jobs_summary(self, trans, invocation_id) -> list[dict[str, Any]]:
         ids = []
@@ -298,9 +350,24 @@ class InvocationsService(ServiceBase, ConsumesModelStores):
 
     def serialize_workflow_invocation_step(
         self,
+        trans,
         invocation_step: WorkflowInvocationStep,
     ):
-        return invocation_step.to_dict("element")
+        result = invocation_step.to_dict("element")
+        invocation = invocation_step.workflow_invocation
+        if (
+            invocation_step.workflow_step.type == "pause"
+            and invocation_step.action is None
+            and invocation.active
+            and (trans.user_is_admin or (trans.user and invocation.history.user == trans.user))
+        ):
+            item = invocation_step.get_review_input()
+            if item is not None:
+                result["review_input"] = {
+                    "id": item.id,
+                    "src": "hda" if item.history_content_type == "dataset" else "hdca",
+                }
+        return result
 
     def create_from_store(
         self,

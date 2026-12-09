@@ -3467,7 +3467,7 @@ export interface paths {
          * @description An alias for `GET /api/invocations/steps/{step_id}`. `invocation_id` is ignored.
          */
         get: operations["invocation_step_api_invocations__invocation_id__steps__step_id__get"];
-        /** Update state of running workflow step invocation - still very nebulous but this would be for stuff like confirming paused steps can proceed etc. */
+        /** Approve or reject a workflow pause step. */
         put: operations["update_invocation_step_api_invocations__invocation_id__steps__step_id__put"];
         post?: never;
         delete?: never;
@@ -17549,7 +17549,7 @@ export interface components {
         InvocationStep: {
             /**
              * Action
-             * @description Whether to take action on the invocation step.
+             * @description Approve or reject a paused workflow step.
              */
             action: boolean | null;
             /**
@@ -17600,6 +17600,14 @@ export interface components {
             outputs: {
                 [key: string]: components["schemas"]["InvocationStepOutput"];
             };
+            /**
+             * Review Input
+             * @description Input available to the reviewer of a pending pause step.
+             */
+            review_input?:
+                | components["schemas"]["InvocationStepOutput"]
+                | components["schemas"]["InvocationStepCollectionOutput"]
+                | null;
             /**
              * State of the invocation step
              * @description Describes where in the scheduling process the workflow invocation step is.
@@ -17779,9 +17787,14 @@ export interface components {
         InvocationUpdatePayload: {
             /**
              * Action
-             * @description Whether to take action on the invocation step.
+             * @description Approve or reject a paused workflow step.
              */
             action: boolean;
+            /**
+             * Reviewed Content
+             * @description Edited text to save as a new history dataset before resuming the workflow.
+             */
+            reviewed_content?: string | null;
         };
         /** InvokeWorkflowPayload */
         InvokeWorkflowPayload: {
